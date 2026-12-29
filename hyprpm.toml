@@ -1,0 +1,11 @@
+[repository]
+name = "hypr-titlebar"
+authors = ["bsr"]
+
+[hypr-titlebar]
+description = "DMS-themed custom SSD titlebar with integrated CSD minimize capability and maximize/drag-to-restore support"
+authors = ["bsr"]
+output = "hypr-titlebar.so"
+build = [
+    "make all",
+]
