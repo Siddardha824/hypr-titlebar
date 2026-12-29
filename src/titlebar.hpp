@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include <src/layout/LayoutManager.hpp>
 #include <src/render/Texture.hpp>
 #include <src/render/decorations/IHyprWindowDecoration.hpp>
 
@@ -47,6 +48,10 @@ namespace HyprTitlebar {
         bool                               isVisible() const;
         void                               setVisible(bool visible);
         CBox                               barBoxGlobal() const;
+        CBox                               outerBoxGlobal() const;
+        std::optional<Layout::eRectCorner> hitTestResizeEdge(const Vector2D& globalMouse) const;
+        bool                               isInTitlebarSeam(const Vector2D& globalMouse) const;
+        bool                               beginEdgeResizeIfHit(const Vector2D& globalMouse);
 
       private:
         eHoverButton                       hitTestButton(const Vector2D& local) const;

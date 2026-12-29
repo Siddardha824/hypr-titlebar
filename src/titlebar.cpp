@@ -129,6 +129,86 @@ namespace HyprTitlebar {
         return box;
     }
 
+    CBox CTitlebarDecoration::outerBoxGlobal() const {
+        const auto win = owningWindow();
+        if (!win)
+            return {};
+        const Vector2D pos = win->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+        const Vector2D sz  = win->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+        if (!m_visible)
+            return CBox{pos.x, pos.y, sz.x, sz.y};
+
+        const CBox bar = barBoxGlobal();
+        const double top = std::min(pos.y, bar.y);
+        const double left = std::min(pos.x, bar.x);
+        const double right = std::max(pos.x + sz.x, bar.x + bar.w);
+        const double bottom = pos.y + sz.y;
+        return CBox{left, top, right - left, bottom - top};
+    }
+
+    std::optional<Layout::eRectCorner> CTitlebarDecoration::hitTestResizeEdge(const Vector2D& globalMouse) const {
+        const auto win = owningWindow();
+        if (!win || !m_visible || !g_theme.resizeOnBorder || isWindowTrueFullscreen(win) || isWindowMaximized(win))
+            return std::nullopt;
+
+        const CBox   bar    = barBoxGlobal();
+        const CBox   outer  = outerBoxGlobal();
+        const double outPad = static_cast<double>(g_theme.borderSize + g_theme.extendBorderGrabArea);
+        // Keep inside grab tight so button hits (starting 3px from top, 6px from right) never resize
+        const double inPad  = std::max(1.5, static_cast<double>(g_theme.borderSize));
+
+        if (globalMouse.x < outer.x - outPad || globalMouse.x > outer.x + outer.w + outPad)
+            return std::nullopt;
+        if (globalMouse.y < outer.y - outPad || globalMouse.y > bar.y + bar.h)
+            return std::nullopt;
+
+        const bool   nearTop    = globalMouse.y <= outer.y + inPad;
+        const bool   nearLeft   = globalMouse.x <= outer.x + inPad;
+        const bool   nearRight  = globalMouse.x >= outer.x + outer.w - inPad;
+        const double cornerZone = std::max(outPad, 12.0);
+
+        if ((nearTop || nearLeft) && globalMouse.x <= outer.x + cornerZone && globalMouse.y <= outer.y + cornerZone)
+            return Layout::CORNER_TOPLEFT;
+        if ((nearTop || nearRight) && globalMouse.x >= outer.x + outer.w - cornerZone && globalMouse.y <= outer.y + cornerZone)
+            return Layout::CORNER_TOPRIGHT;
+        if (nearTop)
+            return Layout::CORNER_TOP;
+        if (nearLeft)
+            return Layout::CORNER_LEFT;
+        if (nearRight)
+            return Layout::CORNER_RIGHT;
+
+        return std::nullopt;
+    }
+
+    bool CTitlebarDecoration::isInTitlebarSeam(const Vector2D& globalMouse) const {
+        const auto win = owningWindow();
+        if (!win || !m_visible || !g_theme.resizeOnBorder)
+            return false;
+
+        const CBox   bar    = barBoxGlobal();
+        const double outPad = static_cast<double>(g_theme.borderSize + g_theme.extendBorderGrabArea);
+        const double inPad  = std::max(1.5, static_cast<double>(g_theme.borderSize));
+        const double seamY  = bar.y + bar.h;
+
+        return globalMouse.y >= seamY - outPad && globalMouse.y <= seamY + outPad &&
+               globalMouse.x > bar.x + inPad && globalMouse.x < bar.x + bar.w - inPad;
+    }
+
+    bool CTitlebarDecoration::beginEdgeResizeIfHit(const Vector2D& globalMouse) {
+        const auto corner = hitTestResizeEdge(globalMouse);
+        if (!corner.has_value())
+            return false;
+        const auto win = owningWindow();
+        if (!win || !g_layoutManager)
+            return false;
+
+        clearPendingRestore();
+        focusAndRaiseWindow(win);
+        g_layoutManager->beginDragTarget(win->layoutTarget(), MBIND_RESIZE, *corner);
+        return true;
+    }
+
     void CTitlebarDecoration::invalidateTexture() {
         m_texture.reset();
         m_texDirty = true;
@@ -336,6 +416,9 @@ namespace HyprTitlebar {
     void CTitlebarDecoration::handleLeftPress(const Vector2D& globalMouse) {
         const auto win = owningWindow();
         if (!win || !m_visible)
+            return;
+
+        if (beginEdgeResizeIfHit(globalMouse))
             return;
 
         focusAndRaiseWindow(win);
@@ -604,7 +687,12 @@ namespace HyprTitlebar {
         data.a                     = a;
         data.overallA              = a;
         data.round                 = 0;
-        data.blur                  = false;
+        data.blur                  = g_theme.blurEnabled;
+        data.blurA                 = a;
+        data.forceBlurBlend        = g_theme.blurEnabled;
+        data.ignoreAlpha           = 0.01f;
+        data.blockBlurOptimization = g_theme.blurEnabled;
+        data.blurOwner             = win;
         data.workspacePresentation = presentation;
         Render::IHyprRenderer::addPassElement(ctx, makeUnique<CTexPassElement>(std::move(data)));
     }

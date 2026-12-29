@@ -13,6 +13,7 @@
 #include <src/event/EventBus.hpp>
 #include <src/managers/input/InputManager.hpp>
 #include <src/plugins/PluginAPI.hpp>
+#include <src/render/Renderer.hpp>
 #include <src/render/decorations/DecorationPositioner.hpp>
 
 #include "csd.hpp"
@@ -46,8 +47,97 @@ namespace {
     wl_event_source*                      g_csdDragTimer = nullptr;
     std::chrono::steady_clock::time_point g_lastAnimTick{};
     bool                                  g_animActive = false;
+    bool                                  g_showingResizeCursor = false;
+    CFunctionHook*                        g_setCursorBorderHook = nullptr;
 
     constexpr double CSD_DRAG_THRESHOLD = 8.0;
+
+    const char* cursorNameForCorner(Layout::eRectCorner corner) {
+        switch (corner) {
+            case Layout::CORNER_TOP:
+            case Layout::CORNER_BOTTOM:
+                return "ns-resize";
+            case Layout::CORNER_LEFT:
+            case Layout::CORNER_RIGHT:
+                return "ew-resize";
+            case Layout::CORNER_TOPLEFT:
+            case Layout::CORNER_BOTTOMRIGHT:
+                return "nwse-resize";
+            case Layout::CORNER_TOPRIGHT:
+            case Layout::CORNER_BOTTOMLEFT:
+                return "nesw-resize";
+            default:
+                return "left_ptr";
+        }
+    }
+
+    HyprTitlebar::CTitlebarDecoration* findTopmostTitlebarForResize(const Vector2D& pos, std::optional<Layout::eRectCorner>* outCorner = nullptr) {
+        if (!Desktop::windowState())
+            return nullptr;
+        const auto& wins = Desktop::windowState()->windows();
+        for (auto wit = wins.rbegin(); wit != wins.rend(); ++wit) {
+            const auto& win = *wit;
+            if (!win || !win->mapped() || win->isHidden())
+                continue;
+            auto it = g_decos.find(win.get());
+            if (it != g_decos.end()) {
+                if (auto deco = it->second.deco.lock()) {
+                    if (deco->isVisible()) {
+                        if (auto corner = deco->hitTestResizeEdge(pos)) {
+                            if (outCorner)
+                                *outCorner = corner;
+                            return deco.get();
+                        }
+                    }
+                    // If a higher window's box contains the cursor, stop so we don't grab resize through it
+                    if (deco->outerBoxGlobal().containsPoint(pos))
+                        return nullptr;
+                    continue;
+                }
+            }
+            if (win->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT).containsPoint(pos))
+                return nullptr;
+        }
+        return nullptr;
+    }
+
+    using PFN_setCursorIconOnBorder = void (*)(CInputManager* self, PHLWINDOW w);
+
+    void hkSetCursorIconOnBorder(CInputManager* self, PHLWINDOW w) {
+        if (w && g_pInputManager && g_pHyprRenderer) {
+            if (auto it = g_decos.find(w.get()); it != g_decos.end()) {
+                if (auto deco = it->second.deco.lock(); deco && deco->isVisible()) {
+                    const Vector2D mouse = g_pInputManager->getMouseCoordsInternal();
+                    if (auto corner = deco->hitTestResizeEdge(mouse)) {
+                        g_pHyprRenderer->setCursorFromName(cursorNameForCorner(*corner));
+                        g_showingResizeCursor = true;
+                        return;
+                    }
+                    // Suppress Hyprland's false top-edge ns-resize cursor on the seam under our titlebar
+                    if (deco->isInTitlebarSeam(mouse)) {
+                        g_pHyprRenderer->setCursorFromName("left_ptr");
+                        g_showingResizeCursor = false;
+                        return;
+                    }
+                }
+            }
+        }
+        reinterpret_cast<PFN_setCursorIconOnBorder>(g_setCursorBorderHook->m_original)(self, std::move(w));
+    }
+
+    void installBorderCursorHook(HANDLE handle) {
+        const auto matches = HyprlandAPI::findFunctionsByName(handle, "CInputManager::setCursorIconOnBorder");
+        for (const auto& match : matches) {
+            if (match.demangled.starts_with("CInputManager::setCursorIconOnBorder(")) {
+                g_setCursorBorderHook = HyprlandAPI::createFunctionHook(handle, match.address, reinterpret_cast<void*>(&hkSetCursorIconOnBorder));
+                if (g_setCursorBorderHook && !g_setCursorBorderHook->hook()) {
+                    HyprlandAPI::removeFunctionHook(handle, g_setCursorBorderHook);
+                    g_setCursorBorderHook = nullptr;
+                }
+                break;
+            }
+        }
+    }
 
     void attachDecoration(const PHLWINDOW& win) {
         if (!win)
@@ -196,6 +286,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     // Merged csd-minimize + xdg_decoration mode tracking hooks
     HyprTitlebar::CSD::install(handle, [](PHLWINDOW win) { refreshWindowDeco(win); });
+    installBorderCursorHook(handle);
 
     if (g_pCompositor && g_pCompositor->m_wlEventLoop) {
         g_animTimer    = wl_event_loop_add_timer(g_pCompositor->m_wlEventLoop, animTimerCallback, nullptr);
@@ -266,11 +357,23 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     });
     g_evConfigReloaded = ev.config.reloaded.listen([]() { reloadThemeAndRedraw(); });
 
-    // Hover tracking + maximized titlebar drag-to-restore
+    // Hover tracking + outer-edge resize cursor + maximized titlebar drag-to-restore
     g_evMouseMove = ev.input.mouse.move.listen([](Vector2D, Event::SCallbackInfo&) {
         if (!g_pInputManager || !Desktop::windowState())
             return;
         const Vector2D pos = g_pInputManager->getMouseCoordsInternal();
+
+        // Update resize cursor when hovering the titlebar's top/left/right border or extend_border_grab_area
+        std::optional<Layout::eRectCorner> resizeCorner;
+        auto* resizeHit = findTopmostTitlebarForResize(pos, &resizeCorner);
+        if (resizeHit && resizeCorner.has_value() && g_pHyprRenderer) {
+            g_pHyprRenderer->setCursorFromName(cursorNameForCorner(*resizeCorner));
+            g_showingResizeCursor = true;
+        } else if (g_showingResizeCursor && g_pHyprRenderer &&
+                   (!g_layoutManager || !g_layoutManager->dragController() || g_layoutManager->dragController()->mode() == MBIND_INVALID)) {
+            g_pHyprRenderer->setCursorFromName("left_ptr");
+            g_showingResizeCursor = false;
+        }
 
         // Only hover the topmost visible titlebar under the cursor
         const auto& wins = Desktop::windowState()->windows();
@@ -296,8 +399,19 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             }
         }
     });
-    g_evMouseButton = ev.input.mouse.button.listen([](IPointer::SButtonEvent evBtn, Event::SCallbackInfo&) {
-        if (evBtn.button == BTN_LEFT && evBtn.state == WL_POINTER_BUTTON_STATE_RELEASED) {
+    g_evMouseButton = ev.input.mouse.button.listen([](IPointer::SButtonEvent evBtn, Event::SCallbackInfo& info) {
+        if (evBtn.button != BTN_LEFT)
+            return;
+        if (evBtn.state == WL_POINTER_BUTTON_STATE_PRESSED && g_pInputManager) {
+            const Vector2D pos = g_pInputManager->getMouseCoordsInternal();
+            if (auto* deco = findTopmostTitlebarForResize(pos)) {
+                if (deco->beginEdgeResizeIfHit(pos)) {
+                    info.cancelled = true;
+                    return;
+                }
+            }
+        }
+        if (evBtn.state == WL_POINTER_BUTTON_STATE_RELEASED) {
             for (const auto& [raw, entry] : g_decos) {
                 if (auto deco = entry.deco.lock())
                     deco->clearPendingRestore();
@@ -348,5 +462,9 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_decos.clear();
 
     HyprTitlebar::CSD::uninstall();
+    if (g_setCursorBorderHook) {
+        HyprlandAPI::removeFunctionHook(PHANDLE, g_setCursorBorderHook);
+        g_setCursorBorderHook = nullptr;
+    }
     HyprlandAPI::removeDispatcher(PHANDLE, "hypr-titlebar:reload");
 }

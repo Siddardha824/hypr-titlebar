@@ -9,6 +9,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <typeinfo>
 
 #include <src/config/ConfigManager.hpp>
 #include <src/helpers/Color.hpp>
@@ -84,16 +85,21 @@ namespace HyprTitlebar {
     }
 
     struct STheme {
-        int         barHeight    = 28;
-        int         cornerRadius = 5;
-        int         btnSize      = 22;
-        int         btnGap       = 6;
-        int         btnRightPad  = 6;
-        int         btnRounding  = 7;
-        int         iconSize     = 10;
-        double      barAlpha     = static_cast<double>(0xCC) / 255.0;
-        std::string fontFamily   = "ShureTechMono Nerd Font";
-        double      fontSizePt   = 10.0;
+        int         barHeight            = 28;
+        int         cornerRadius         = 5;
+        int         btnSize              = 22;
+        int         btnGap               = 6;
+        int         btnRightPad          = 6;
+        int         btnRounding          = 7;
+        int         iconSize             = 10;
+        double      barAlpha             = static_cast<double>(0xCC) / 255.0;
+        std::string fontFamily           = "ShureTechMono Nerd Font";
+        double      fontSizePt           = 10.0;
+
+        bool        blurEnabled          = true;
+        bool        resizeOnBorder       = true;
+        int         borderSize           = 1;
+        int         extendBorderGrabArea = 5;
 
         SRGB        barBg;
         SRGB        text;
@@ -112,25 +118,59 @@ namespace HyprTitlebar {
         }
     };
 
-    inline int readHyprRounding(int fallback) {
+    inline int readHyprInt(const std::string& key, int fallback) {
         if (!Config::mgr())
             return fallback;
-        const auto reply = Config::mgr()->getConfigValue("decoration:rounding");
+        const auto reply = Config::mgr()->getConfigValue(key);
         if (!reply.dataptr || !*reply.dataptr)
             return fallback;
-        const auto* val = reinterpret_cast<const int64_t*>(reply.dataptr);
-        if (!val)
+        if (reply.type && *reply.type == typeid(int64_t)) {
+            const auto* val = *reinterpret_cast<const int64_t* const*>(reply.dataptr);
+            return val ? static_cast<int>(*val) : fallback;
+        }
+        if (reply.type && *reply.type == typeid(int)) {
+            const auto* val = *reinterpret_cast<const int* const*>(reply.dataptr);
+            return val ? *val : fallback;
+        }
+        if (reply.type && *reply.type == typeid(double)) {
+            const auto* val = *reinterpret_cast<const double* const*>(reply.dataptr);
+            return val ? static_cast<int>(std::lround(*val)) : fallback;
+        }
+        return fallback;
+    }
+
+    inline bool readHyprBool(const std::string& key, bool fallback) {
+        if (!Config::mgr())
             return fallback;
-        return static_cast<int>(std::max<int64_t>(0, *val));
+        const auto reply = Config::mgr()->getConfigValue(key);
+        if (!reply.dataptr || !*reply.dataptr)
+            return fallback;
+        if (reply.type && *reply.type == typeid(bool)) {
+            const auto* val = *reinterpret_cast<const bool* const*>(reply.dataptr);
+            return val ? *val : fallback;
+        }
+        if (reply.type && *reply.type == typeid(int64_t)) {
+            const auto* val = *reinterpret_cast<const int64_t* const*>(reply.dataptr);
+            return val ? (*val != 0) : fallback;
+        }
+        if (reply.type && *reply.type == typeid(int)) {
+            const auto* val = *reinterpret_cast<const int* const*>(reply.dataptr);
+            return val ? (*val != 0) : fallback;
+        }
+        return fallback;
     }
 
     inline STheme loadTheme(uint64_t prevRevision = 0) {
         STheme t;
-        t.revision     = prevRevision + 1;
-        t.cornerRadius = readHyprRounding(5);
+        t.revision             = prevRevision + 1;
+        t.cornerRadius         = std::max(0, readHyprInt("decoration:rounding", 5));
+        t.blurEnabled          = readHyprBool("decoration:blur:enabled", true);
+        t.resizeOnBorder       = readHyprBool("general:resize_on_border", false);
+        t.borderSize           = std::max(0, readHyprInt("general:border_size", 1));
+        t.extendBorderGrabArea = std::max(0, readHyprInt("general:extend_border_grab_area", 5));
 
-        const char* homeEnv = std::getenv("HOME");
-        const std::string home = homeEnv ? homeEnv : "";
+        const char*       homeEnv = std::getenv("HOME");
+        const std::string home    = homeEnv ? homeEnv : "";
 
         const std::string dmsColors = readFileText(home + "/.config/hypr/dms/colors.lua");
         const std::string gtkColors = readFileText(home + "/.config/gtk-4.0/dank-colors.css");
