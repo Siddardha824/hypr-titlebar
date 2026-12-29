@@ -149,8 +149,12 @@ namespace HyprTitlebar {
             m_hoverAnim[0] = m_hoverAnim[1] = m_hoverAnim[2] = 0.f;
             clearPendingRestore();
         }
-        if (g_pDecorationPositioner)
-            g_pDecorationPositioner->repositionDeco(this);
+        if (g_pDecorationPositioner) {
+            if (auto win = owningWindow())
+                g_pDecorationPositioner->onWindowUpdate(win);
+            else
+                g_pDecorationPositioner->repositionDeco(this);
+        }
         damageEntire();
     }
 

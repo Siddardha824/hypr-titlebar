@@ -55,13 +55,25 @@ namespace {
 
         HyprTitlebar::CSD::attachWindow(win);
 
-        if (g_decos.contains(win.get()))
+        if (!win->mapped())
             return;
+
+        if (auto it = g_decos.find(win.get()); it != g_decos.end()) {
+            if (!it->second.deco.expired())
+                return;
+            g_decos.erase(it);
+        }
 
         auto deco = makeShared<HyprTitlebar::CTitlebarDecoration>(win);
         WP<HyprTitlebar::CTitlebarDecoration> weakDeco = deco;
-        g_decos[win.get()] = SWindowDecoEntry{win, weakDeco};
-        HyprlandAPI::addWindowDecoration(PHANDLE, win, std::move(deco));
+        if (HyprlandAPI::addWindowDecoration(PHANDLE, win, std::move(deco))) {
+            g_decos[win.get()] = SWindowDecoEntry{win, weakDeco};
+            if (auto locked = weakDeco.lock()) {
+                if (g_pDecorationPositioner)
+                    g_pDecorationPositioner->onWindowUpdate(win);
+                locked->damageEntire();
+            }
+        }
     }
 
     void detachDecoration(Desktop::View::CWindow* raw) {
@@ -200,7 +212,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     auto& ev = Event::bus()->m_events;
 
-    g_evCreate = ev.window.create.listen([](PHLWINDOW w) { attachDecoration(w); });
+    g_evCreate = ev.window.create.listen([](PHLWINDOW w) { HyprTitlebar::CSD::attachWindow(w); });
     g_evOpen   = ev.window.open.listen([](PHLWINDOW w) {
         attachDecoration(w);
         refreshWindowDeco(w);
