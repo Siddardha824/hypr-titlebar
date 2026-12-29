@@ -194,38 +194,21 @@ namespace HyprTitlebar::CSD {
         if (isWindowTrueFullscreen(win))
             return false;
 
-        const std::string appID = lowerAscii(win->metadata().appID());
+        const std::string appID  = lowerAscii(win->metadata().appID());
         const std::string initID = lowerAscii(win->metadata().initialAppID());
 
-        // Kitty sets hide_window_decorations=yes and negotiates CSD without drawing a titlebar
-        if (appID == "kitty" || initID == "kitty")
-            return true;
-
-        // Explicit CSD overrides matching hyprbars-csd.lua
-        auto isKnownCSD = [](const std::string& id) {
-            return id == "firefox" || id == "com.microsoft.vscode";
+        // Exclude Firefox and VS Code (they draw their own titlebars)
+        auto isExcluded = [](const std::string& id) {
+            return id == "firefox" || id == "firefox-esr" || id == "org.mozilla.firefox" ||
+                   id == "com.microsoft.vscode" || id == "code" || id == "code-oss" || id == "vscodium";
         };
-        if (isKnownCSD(appID) || isKnownCSD(initID))
+        if (isExcluded(appID) || isExcluded(initID))
             return false;
 
-        if (win->backend().isX11())
-            return !win->backend().traits().suggestsNoBorder;
+        if (win->backend().isX11() && win->backend().traits().suggestsNoBorder)
+            return false;
 
-        // Wayland: check recorded xdg_decoration negotiation
-        detail::pruneExpiredModes();
-        for (const auto& [wp, mode] : detail::g_xdgModes) {
-            if (auto toplevel = wp.lock()) {
-                if (toplevel->m_window.lock() == win) {
-                    if (mode == eDecoMode::SERVER_SIDE)
-                        return true;
-                    if (mode == eDecoMode::CLIENT_SIDE)
-                        return false;
-                }
-            }
-        }
-
-        // Wayland clients without xdg_decoration default to CSD
-        return false;
+        return true;
     }
 
 } // namespace HyprTitlebar::CSD
